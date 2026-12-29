@@ -281,6 +281,8 @@ familyRoutes.get("/export", requireParent, async (c) => {
     "family_settings",
     "members",
     "chores",
+    "seasonal_menus",
+    "seasonal_items",
     "sheets",
     "grants",
     "stickers",
@@ -322,6 +324,10 @@ familyRoutes.delete("/families/:familyId", requireParent, async (c) => {
     c.env.DB.prepare("DELETE FROM grants WHERE family_id = ?").bind(familyId),
     c.env.DB.prepare("DELETE FROM sheets WHERE family_id = ?").bind(familyId),
     c.env.DB.prepare("DELETE FROM chores WHERE family_id = ?").bind(familyId),
+    // grants.seasonal_item_id → seasonal_items → seasonal_menus の順に参照しているので、
+    // grants のあと、項目 → メニューの順で消す
+    c.env.DB.prepare("DELETE FROM seasonal_items WHERE family_id = ?").bind(familyId),
+    c.env.DB.prepare("DELETE FROM seasonal_menus WHERE family_id = ?").bind(familyId),
     // bonus_rules.created_by と push_subscriptions.device_id/member_id が
     // members/devices を参照するため、その削除より前に消す
     c.env.DB.prepare("DELETE FROM bonus_rules WHERE family_id = ?").bind(familyId),

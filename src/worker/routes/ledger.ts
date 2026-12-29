@@ -7,9 +7,18 @@ import type {
 } from "../../shared/types";
 import { badRequest, forbidden, notFound } from "../lib/errors";
 import { asInt, asOptionalInt, asOptionalString, asString, readJson } from "../lib/validate";
-import { getFamily, getMember, getSettings, listMembers, resolveParentMemberId } from "../db/family";
+import {
+  getFamily,
+  getMember,
+  getSettings,
+  getTimeZone,
+  listMembers,
+  resolveParentMemberId,
+} from "../db/family";
 import { getChore, listChores, upsertChoreByName } from "../db/chores";
 import { getState, resolveMultiplier } from "../db/bonus";
+import { getGrantableItem, listActiveMenus } from "../db/seasonal";
+import { dayKey } from "../lib/day";
 import {
   approveGrant,
   createGrant,
@@ -47,6 +56,7 @@ async function loadMemberOr404(c: AppContext, memberId: string) {
 
 ledgerRoutes.get("/bootstrap", async (c) => {
   const auth = getAuth(c);
+  const now = Date.now();
   const [family, settings, members, chores, open, pendingGrants, bonusToday] = await Promise.all([
     getFamily(c.env.DB, auth.familyId),
     getSettings(c.env.DB, auth.familyId),
@@ -54,9 +64,11 @@ ledgerRoutes.get("/bootstrap", async (c) => {
     listChores(c.env.DB, auth.familyId),
     loadOpenSheets(c.env.DB, auth.familyId),
     listPendingGrants(c.env.DB, auth.familyId),
-    getState(c.env.DB, auth.familyId, Date.now()),
+    getState(c.env.DB, auth.familyId, now),
   ]);
   if (!family || !settings) throw notFound();
+  // 2倍デーと同じ「今日」で判定する。日付の境目で片方だけ切り替わる、を起こさない
+  const seasonalMenus = await listActiveMenus(c.env.DB, auth.familyId, bonusToday.dayKey);
 
   const authInfo: AuthInfo = {
     kind: auth.kind,
@@ -89,6 +101,7 @@ ledgerRoutes.get("/bootstrap", async (c) => {
     pendingGrants: pendingGrants.filter((grant) => visibleSheet(grant.memberId)),
     auth: authInfo,
     bonusToday,
+    seasonalMenus,
   };
   return c.json(response);
 });
@@ -148,20 +161,31 @@ ledgerRoutes.post("/grants", async (c) => {
     throw forbidden("この家庭では、シールを貼れるのはおうちの人だけです");
   }
 
-  // 押した回数はそのまま base_count に残し、count には倍したあとの枚数を入れる。
-  // count の意味（実際に貼られたシールの枚数）は変えないので、配る処理は無変更で済む。
-  const baseCount = asInt(body.count, "枚数", { min: 1, max: 50 });
-  const multiplier = await resolveMultiplier(c.env.DB, auth.familyId, Date.now());
-  const count = baseCount * multiplier;
+  const now = Date.now();
   const requestId = asString(body.requestId, "requestId", { min: 8, max: 64 });
 
-  // メニューから選ばれたか、「そのほか」で入力されたか。
+  // メニューから選ばれたか、「そのほか」で入力されたか、特別メニューから選ばれたか。
   // 入力されたものはここでメニューに追加され、以後は兄弟どちらの選択肢にも出る。
   let choreId: string | null = null;
+  let seasonalItemId: string | null = null;
   let choreLabel: string;
   let choreEmoji: string | null = null;
+  // 特別メニューは、家族で決めた枚数がそのまま貼られる。画面が送ってきた枚数は使わない
+  let fixedCount: number | null = null;
 
-  if (body.choreId) {
+  if (body.seasonalItemId) {
+    const today = dayKey(now, await getTimeZone(c.env.DB, auth.familyId));
+    const item = await getGrantableItem(
+      c.env.DB,
+      auth.familyId,
+      asString(body.seasonalItemId, "seasonalItemId", { max: 64 }),
+      today,
+    );
+    seasonalItemId = item.id;
+    choreLabel = item.name;
+    choreEmoji = item.emoji;
+    fixedCount = item.points;
+  } else if (body.choreId) {
     const chore = await getChore(c.env.DB, auth.familyId, asString(body.choreId, "choreId", { max: 64 }));
     if (!chore) throw notFound("そのお手伝いは見つかりませんでした");
     choreId = chore.id;
@@ -181,9 +205,17 @@ ledgerRoutes.post("/grants", async (c) => {
     throw badRequest("お手伝いを選んでください");
   }
 
+  // 押した回数はそのまま base_count に残し、count には倍したあとの枚数を入れる。
+  // count の意味（実際に貼られたシールの枚数）は変えないので、配る処理は無変更で済む。
+  // 特別メニューも2倍デーには乗る(決めた枚数 × 倍率)。
+  const baseCount = fixedCount ?? asInt(body.count, "枚数", { min: 1, max: 50 });
+  const multiplier = await resolveMultiplier(c.env.DB, auth.familyId, now);
+  const count = baseCount * multiplier;
+
   const result = await createGrant(c.env.DB, auth.familyId, {
     memberId: member.id,
     choreId,
+    seasonalItemId,
     choreLabel,
     choreEmoji,
     count,
