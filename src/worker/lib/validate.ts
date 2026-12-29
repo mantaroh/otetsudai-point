@@ -61,6 +61,22 @@ export function asOptionalBool(value: unknown, field: string): boolean | undefin
   return value;
 }
 
+/**
+ * 日付は 'YYYY-MM-DD' だけを受け付ける。家庭のローカル日付として、文字列のまま大小比較する。
+ * 2月30日のような存在しない日は、Date が黙って翌月へ繰り上げるので、往復させて確かめる。
+ */
+export function asDate(value: unknown, field: string): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw badRequest(`${field} を えらんでください`);
+  }
+  const [year, month, day] = value.split("-").map(Number) as [number, number, number];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const exists =
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  if (!exists || year < 2000) throw badRequest(`${field} が正しい日付ではありません`);
+  return value;
+}
+
 /** 色は #rrggbb だけを受け付ける。表示にそのまま流し込むので、形を絞っておく。 */
 export function asColor(value: unknown, field: string): string {
   if (typeof value !== "string" || !/^#[0-9a-fA-F]{6}$/.test(value)) {

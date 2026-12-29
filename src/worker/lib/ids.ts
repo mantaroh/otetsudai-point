@@ -17,6 +17,8 @@ type Prefix =
   | "stk"
   | "rdm"
   | "bns"
+  | "ssn"
+  | "sit"
   | "psb";
 
 export function newId(prefix: Prefix): string {

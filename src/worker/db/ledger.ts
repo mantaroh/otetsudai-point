@@ -454,6 +454,8 @@ async function buildIssueStatements(
 export interface CreateGrantInput {
   memberId: string;
   choreId: string | null;
+  /** 特別メニューから貼ったとき、その項目。このとき choreId は null */
+  seasonalItemId: string | null;
   choreLabel: string;
   choreEmoji: string | null;
   count: number;
@@ -577,16 +579,18 @@ async function attemptCreateGrant(
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `INSERT INTO grants (id, family_id, member_id, chore_id, chore_label, chore_emoji, count,
+        `INSERT INTO grants (id, family_id, member_id, chore_id, seasonal_item_id,
+                             chore_label, chore_emoji, count,
                              base_count, multiplier,
                              note, created_by, created_via, request_id, created_at, approved_at, approved_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         grantId,
         familyId,
         input.memberId,
         input.choreId,
+        input.seasonalItemId,
         input.choreLabel,
         input.choreEmoji,
         input.count,

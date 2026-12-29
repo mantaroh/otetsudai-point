@@ -162,6 +162,7 @@ export function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): Boots
     },
     pendingGrants: [],
     bonusToday: { active: false, multiplier: 1, source: "none", dayKey: "2026-09-05" },
+    seasonalMenus: [],
     ...overrides,
     sheets,
     pendingSheets,

@@ -44,6 +44,33 @@ export interface Chore {
   sortOrder: number;
 }
 
+/** 特別メニューの状態。今日(家庭のローカル日付)から見て決まる */
+export type SeasonalStatus = "upcoming" | "active" | "ended";
+
+/** 特別メニューの1項目。points はめやすではなく、1回で貼られる枚数そのもの */
+export interface SeasonalItem {
+  id: string;
+  name: string;
+  emoji: string | null;
+  points: number;
+}
+
+/**
+ * 特別メニュー(期間限定のメニュー)。
+ * 期間中は、子どもの台帳で「いつものお手伝い」より上に出る。
+ */
+export interface SeasonalMenu {
+  id: string;
+  /** 家庭が自由に付ける名前 */
+  title: string;
+  /** 'YYYY-MM-DD'。この日から */
+  startsOn: string;
+  /** 'YYYY-MM-DD'。この日まで(当日を含む) */
+  endsOn: string;
+  status: SeasonalStatus;
+  items: SeasonalItem[];
+}
+
 export interface Sticker {
   id: string;
   grantId: string;
@@ -131,6 +158,8 @@ export interface BootstrapResponse {
   pendingGrants: Grant[];
   auth: AuthInfo;
   bonusToday: BonusState;
+  /** 今日が期間に入っている特別メニュー。項目が無いものは含まない */
+  seasonalMenus: SeasonalMenu[];
 }
 
 export interface GrantRequest {
@@ -139,6 +168,11 @@ export interface GrantRequest {
   choreId?: string;
   /** 「そのほか」で入力した場合。メニューに自動追加される */
   choreName?: string;
+  /**
+   * 特別メニューから選んだ場合。
+   * 枚数はメニューで決めた枚数になり、count は使われない。
+   */
+  seasonalItemId?: string;
   count: number;
   note?: string;
   /** 連打による二重送信を防ぐためのクライアント生成 UUID */
