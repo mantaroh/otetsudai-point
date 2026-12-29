@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import type { Chore } from "../../shared/types";
+import { Fragment, useRef, useState } from "react";
+import type { Chore, SeasonalItem, SeasonalMenu } from "../../shared/types";
 import { api } from "../api";
 import { BonusBanner } from "../components/BonusBanner";
 import { Confetti } from "../components/Confetti";
@@ -18,13 +18,23 @@ import { useNavigate } from "../router";
  *   - 通信を待たずに貼られて見える(楽観表示)。子供は待たない。
  *   - 直後の押し間違いは「1まいもどす」でその場で戻せる。
  */
+/**
+ * いま選んでいるもの。
+ * いつものお手伝いは「押した回数だけ」貼る。特別メニューは、家族で決めた枚数を1回で貼る。
+ */
+type Picked = { kind: "chore"; chore: Chore } | { kind: "seasonal"; item: SeasonalItem };
+
+const nameOf = (picked: Picked) => (picked.kind === "chore" ? picked.chore.name : picked.item.name);
+const emojiOf = (picked: Picked) =>
+  picked.kind === "chore" ? picked.chore.emoji : picked.item.emoji;
+
 export function LedgerScreen({ memberId }: { memberId: string }) {
   const { data } = useBootstrap();
   const refresh = useRefreshBootstrap();
   const navigate = useNavigate();
   const { withPin } = usePin();
 
-  const [chore, setChore] = useState<Chore | null>(null);
+  const [picked, setPicked] = useState<Picked | null>(null);
   const [pending, setPending] = useState<PendingSticker[]>([]);
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [celebrate, setCelebrate] = useState(false);
@@ -59,7 +69,16 @@ export function LedgerScreen({ memberId }: { memberId: string }) {
   const requests = data.pendingGrants.filter((item) => item.memberId === memberId);
   const needsApproval = data.settings.requireApproval;
 
-  async function stick(selected: Chore, count = 1) {
+  // 今日が期間に入っている特別メニュー。古いビルドの応答には無いことがある
+  const seasonalMenus = data.seasonalMenus ?? [];
+  // 選んだまま期間がおわった(日付が変わった)・親がはずした、なら選び直してもらう
+  const selection =
+    picked?.kind === "seasonal" &&
+    !seasonalMenus.some((menu) => menu.items.some((item) => item.id === picked.item.id))
+      ? null
+      : picked;
+
+  async function stick(selected: Picked, count = 1) {
     setError(null);
     setNotice(null);
 
@@ -74,21 +93,26 @@ export function LedgerScreen({ memberId }: { memberId: string }) {
       ? []
       : Array.from({ length: effectiveCount }, () => crypto.randomUUID());
     if (keys.length > 0) {
-      setPending((current) => [...current, ...keys.map((key) => ({ key, art: selected.emoji }))]);
+      setPending((current) => [...current, ...keys.map((key) => ({ key, art: emojiOf(selected) }))]);
     }
 
     inFlight.current += 1;
     try {
       const result = await api.grant({
         memberId,
-        choreId: selected.id,
+        ...(selected.kind === "chore"
+          ? { choreId: selected.chore.id }
+          : { seasonalItemId: selected.item.id }),
         count,
         requestId: crypto.randomUUID(),
       });
       setUndoStack((current) => [...current, result.grant.id]);
 
       lastStickAt.current = Date.now();
-      track("action", "stick", { value: count, detail: count > 1 ? "bulk" : "single" });
+      track("action", "stick", {
+        value: count,
+        detail: selected.kind === "seasonal" ? "seasonal" : count > 1 ? "bulk" : "single",
+      });
       if (!firstStickDone.current) {
         firstStickDone.current = true;
         track("flow", "first-sticker", {
@@ -98,7 +122,7 @@ export function LedgerScreen({ memberId }: { memberId: string }) {
       }
 
       if (needsApproval) {
-        setNotice(`「${selected.name}」を おうちの人に おねがいしたよ`);
+        setNotice(`「${nameOf(selected)}」を おうちの人に おねがいしたよ`);
       } else if (result.becameFull) {
         setCelebrate(true);
         // 30枚たまるのがこの台帳のゴール。到達したこと自体と、
@@ -247,29 +271,34 @@ export function LedgerScreen({ memberId }: { memberId: string }) {
         className="fixed inset-x-0 bottom-0 border-t border-line bg-card/95 px-4 pb-[env(safe-area-inset-bottom)] pt-3 backdrop-blur"
       >
         <div className="mx-auto max-w-2xl">
-          {chore ? (
+          {selection ? (
             <StickPad
-              chore={chore}
+              picked={selection}
               accent={accent}
               needsApproval={needsApproval}
               canUndo={undoStack.length > 0}
-              onStick={(count) => stick(chore, count)}
+              onStick={(count) => stick(selection, count)}
               onUndo={undo}
               onBack={() => {
                 track("action", "chore-reselect");
-                setChore(null);
+                setPicked(null);
               }}
             />
           ) : (
             <ChorePicker
               chores={data.chores}
-              onPick={(picked) => {
+              seasonalMenus={seasonalMenus}
+              onPick={(chore) => {
                 track("action", "chore-pick");
-                setChore(picked);
+                setPicked({ kind: "chore", chore });
+              }}
+              onPickSeasonal={(item) => {
+                track("action", "seasonal-pick");
+                setPicked({ kind: "seasonal", item });
               }}
               onCreated={async (created) => {
                 await refresh();
-                setChore(created);
+                setPicked({ kind: "chore", chore: created });
               }}
             />
           )}
@@ -281,7 +310,7 @@ export function LedgerScreen({ memberId }: { memberId: string }) {
 
 /** お手伝いを選んだあとの画面。押すたびに1枚ずつ貼られる。 */
 function StickPad({
-  chore,
+  picked,
   accent,
   needsApproval,
   canUndo,
@@ -289,7 +318,7 @@ function StickPad({
   onUndo,
   onBack,
 }: {
-  chore: Chore;
+  picked: Picked;
   accent: string;
   /** 承認あり運用では「貼る」ではなく「おねがいする」になる */
   needsApproval: boolean;
@@ -298,6 +327,10 @@ function StickPad({
   onUndo: () => void;
   onBack: () => void;
 }) {
+  // 特別メニューは、家族で決めた枚数を1回で貼る。1枚ずつ貼るボタンは出さない
+  const fixed = picked.kind === "seasonal" ? picked.item.points : null;
+  const bulk = picked.kind === "chore" && picked.chore.defaultCount > 1 ? picked.chore.defaultCount : null;
+
   return (
     <div className="pb-3" data-zone="stick-pad">
       <div className="mb-3 flex items-center gap-2">
@@ -305,30 +338,42 @@ function StickPad({
           ← えらびなおす
         </button>
         <span className="truncate text-sm font-bold">
-          {chore.emoji ?? "✨"} {chore.name}
+          {emojiOf(picked) ?? "✨"} {nameOf(picked)}
         </span>
       </div>
 
-      {/* ここは連打してよい所。押した回数だけ貼るのが仕様なので、
-          連打を「つまずき」として数えないよう印を付けておく */}
-      <button
-        type="button"
-        data-rage-ok
-        onClick={() => onStick(1)}
-        className="w-full rounded-3xl py-7 text-2xl font-bold text-white shadow-lg transition active:scale-[0.97]"
-        style={{ backgroundColor: accent }}
-      >
-        {needsApproval ? "おねがいする" : "シールをはる"}
-      </button>
+      {fixed !== null ? (
+        // こちらは1回押せば決めた枚数が貼られるので、連打してよい所ではない
+        <button
+          type="button"
+          onClick={() => onStick(fixed)}
+          className="w-full rounded-3xl py-7 text-2xl font-bold text-white shadow-lg transition active:scale-[0.97]"
+          style={{ backgroundColor: accent }}
+        >
+          {needsApproval ? `${fixed}まい おねがいする` : `シールを ${fixed}まい はる`}
+        </button>
+      ) : (
+        // ここは連打してよい所。押した回数だけ貼るのが仕様なので、
+        // 連打を「つまずき」として数えないよう印を付けておく
+        <button
+          type="button"
+          data-rage-ok
+          onClick={() => onStick(1)}
+          className="w-full rounded-3xl py-7 text-2xl font-bold text-white shadow-lg transition active:scale-[0.97]"
+          style={{ backgroundColor: accent }}
+        >
+          {needsApproval ? "おねがいする" : "シールをはる"}
+        </button>
+      )}
 
       <div className="mt-2 flex gap-2">
-        {chore.defaultCount > 1 && (
+        {bulk !== null && (
           <button
             type="button"
-            onClick={() => onStick(chore.defaultCount)}
+            onClick={() => onStick(bulk)}
             className="flex-1 rounded-xl bg-paper-deep py-3 text-sm font-bold"
           >
-            まとめて {chore.defaultCount} まい
+            まとめて {bulk} まい
           </button>
         )}
         <button
@@ -337,7 +382,7 @@ function StickPad({
           disabled={!canUndo}
           className="flex-1 rounded-xl bg-paper-deep py-3 text-sm font-bold disabled:opacity-40"
         >
-          {needsApproval ? "とりけす" : "1まいもどす"}
+          {needsApproval ? "とりけす" : fixed !== null ? "もどす" : "1まいもどす"}
         </button>
       </div>
     </div>
@@ -353,11 +398,16 @@ const NEW_CHORE_EMOJI = ["✨", "🧹", "🍽️", "🧺", "🛁", "🗑️", "�
  */
 function ChorePicker({
   chores,
+  seasonalMenus,
   onPick,
+  onPickSeasonal,
   onCreated,
 }: {
   chores: Chore[];
+  /** 今日が期間に入っている特別メニュー。いつものお手伝いより上に出す */
+  seasonalMenus: SeasonalMenu[];
   onPick: (chore: Chore) => void;
+  onPickSeasonal: (item: SeasonalItem) => void;
   onCreated: (chore: Chore) => void;
 }) {
   const [adding, setAdding] = useState(false);
@@ -439,6 +489,35 @@ function ChorePicker({
     <div className="pb-3" data-zone="chore-picker">
       <p className="mb-2 text-center text-sm font-bold text-ink-soft">なにをした?</p>
       <div className="grid max-h-56 grid-cols-3 gap-2 overflow-y-auto pb-1 sm:grid-cols-4">
+        {/* 特別メニューは期間中だけ出るので、いちばん上に置く。
+            いつものお手伝いの並びは変えない(毎回同じ位置にあるほうが使い慣れる) */}
+        {seasonalMenus.map((menu) => (
+          <Fragment key={menu.id}>
+            <p className="col-span-full flex items-baseline gap-2 px-1 pt-1 text-sm font-bold">
+              <span className="truncate">🎉 {menu.title}</span>
+              <span className="shrink-0 text-xs font-normal text-ink-soft">
+                {formatDay(menu.endsOn)} まで
+              </span>
+            </p>
+            {menu.items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onPickSeasonal(item)}
+                className="flex flex-col items-center gap-1 rounded-2xl bg-gold/20 px-2 py-3 ring-2 ring-gold transition ring-inset active:scale-95"
+              >
+                <span className="text-2xl">{item.emoji ?? "✨"}</span>
+                <span className="line-clamp-2 text-center text-xs leading-tight">{item.name}</span>
+                <span className="rounded-full bg-gold px-2 text-xs font-bold text-white">
+                  {item.points}まい
+                </span>
+              </button>
+            ))}
+          </Fragment>
+        ))}
+        {seasonalMenus.length > 0 && (
+          <p className="col-span-full px-1 pt-2 text-sm font-bold text-ink-soft">いつものお手伝い</p>
+        )}
         {chores.map((chore) => (
           <button
             key={chore.id}
@@ -502,6 +581,11 @@ function RedeemBanner({
       {label}こうかんしたい!
     </button>
   );
+}
+
+/** 'YYYY-MM-DD' → '12/31'。家庭のローカル日付なので、Date を通さずそのまま切り出す */
+function formatDay(key: string): string {
+  return `${Number(key.slice(5, 7))}/${Number(key.slice(8, 10))}`;
 }
 
 /** 台帳の1枚目からの日数。時間ではなく日で見る指標なので、ここで丸める */

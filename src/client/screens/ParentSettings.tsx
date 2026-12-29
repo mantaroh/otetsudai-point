@@ -1,6 +1,14 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { BonusRule, BonusState, Chore, FamilySettings, Member } from "../../shared/types";
+import type {
+  BonusRule,
+  BonusState,
+  Chore,
+  FamilySettings,
+  Member,
+  SeasonalItem,
+  SeasonalMenu,
+} from "../../shared/types";
 import { api, ApiError } from "../api";
 import { QrCode } from "../components/QrCode";
 import { withExternalBrowser } from "../lib/inviteUrl";
@@ -27,6 +35,7 @@ export function SettingsTab() {
       <BonusSection />
       <PinSection />
       <DevicesSection />
+      <SeasonalSection />
       <ChoresSection />
       <DataSection />
 
@@ -1344,6 +1353,429 @@ function ChoreEditor({
       <p className="mt-2 text-xs text-ink-soft">
         「しまう」とメニューから消えますが、これまでの記録は残ります。
       </p>
+    </div>
+  );
+}
+
+// ── 特別メニュー ───────────────────────────
+
+const SEASONAL_STATUS_LABEL: Record<SeasonalMenu["status"], string> = {
+  active: "いま出ています",
+  upcoming: "これから",
+  ended: "おわりました",
+};
+
+/** 'YYYY-MM-DD' → '12/31'。家庭のローカル日付なので、Date を通さずそのまま切り出す */
+function formatDayKey(key: string): string {
+  return `${Number(key.slice(5, 7))}/${Number(key.slice(8, 10))}`;
+}
+
+/**
+ * 特別メニュー(期間限定のメニュー)。
+ *
+ * 大掃除のように、決まった期間だけ出すメニュー。名前は自由に付けられる。
+ * 家族で「これは何まい」と話し合いながら決める使い方を想定しているので、
+ * 枚数は一覧の上で − ＋ を押すだけで変えられるようにしてある(編集画面を開かせない)。
+ *
+ * 期間中は、子どもの台帳でいつものお手伝いより上に出る。
+ */
+function SeasonalSection() {
+  const { data } = useBootstrap();
+  const { withPin } = usePin();
+  const refresh = useRefreshBootstrap();
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: ["seasonal-menus"],
+    queryFn: () => api.seasonalMenus(),
+    retry: false,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const today = query.data?.today ?? data?.bonusToday?.dayKey ?? "";
+  const [title, setTitle] = useState("");
+  const [startsOn, setStartsOn] = useState("");
+  const [endsOn, setEndsOn] = useState("");
+  // はじまりの日は、何も選ばなければ今日から
+  const startValue = startsOn || today;
+
+  const menus = query.data?.menus ?? [];
+
+  /**
+   * 変更系はどれも、変えたあとのメニューを返してくる。それをそのまま一覧へ書き戻す。
+   * 取り直しを待つあいだ古い枚数が一瞬見える、を避けるため(話し合いながら何度も押す所なので)。
+   * 子どもの台帳に出るぶんは bootstrap に載っているので、そちらは取り直す。
+   */
+  async function run(action: (pin?: string) => Promise<SeasonalMenu>, removed = false) {
+    setError(null);
+    setBusy(true);
+    try {
+      const menu = await withPin(action);
+      queryClient.setQueryData<{ today: string; menus: SeasonalMenu[] }>(
+        ["seasonal-menus"],
+        (prev) => {
+          if (!prev) return prev;
+          const exists = prev.menus.some((item) => item.id === menu.id);
+          const next = removed
+            ? prev.menus.filter((item) => item.id !== menu.id)
+            : exists
+              ? prev.menus.map((item) => (item.id === menu.id ? menu : item))
+              : [...prev.menus, menu];
+          return { ...prev, menus: next };
+        },
+      );
+      // 新しく作ったときは、状態順(いま → これから → おわり)に並べ直してもらう
+      await Promise.all([refresh(), query.refetch()]);
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "うまくいきませんでした");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canCreate = title.trim() !== "" && startValue !== "" && endsOn !== "" && startValue <= endsOn;
+
+  async function create() {
+    if (!canCreate) return;
+    const ok = await run((pin) =>
+      api.createSeasonalMenu({ title: title.trim(), startsOn: startValue, endsOn }, pin),
+    );
+    if (ok) {
+      setTitle("");
+      setStartsOn("");
+      setEndsOn("");
+    }
+  }
+
+  return (
+    <Section
+      title="特別メニュー"
+      hint="大そうじや夏休みなど、期間をきめて出すメニューです。期間中は、子どもの台帳で いつものお手伝いより上に出ます。えらぶと、きめた枚数がそのまま貼られます。"
+    >
+      <ul className="space-y-3">
+        {menus.map((menu) => (
+          <li key={menu.id}>
+            <SeasonalMenuCard menu={menu} busy={busy} run={run} />
+          </li>
+        ))}
+      </ul>
+
+      <div className={`rounded-xl bg-paper-deep p-3 ${menus.length > 0 ? "mt-4" : ""}`}>
+        <p className="text-sm font-bold">あたらしいメニューをつくる</p>
+        <input
+          className="input mt-2"
+          aria-label="あたらしいメニューの名前"
+          placeholder="れい: ねんまつ ピカピカ大さくせん"
+          value={title}
+          maxLength={30}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+          <input
+            type="date"
+            className="input w-auto flex-1"
+            aria-label="はじまりの日"
+            value={startValue}
+            onChange={(event) => setStartsOn(event.target.value)}
+          />
+          <span>から</span>
+          <input
+            type="date"
+            className="input w-auto flex-1"
+            aria-label="おわりの日"
+            value={endsOn}
+            min={startValue || undefined}
+            onChange={(event) => setEndsOn(event.target.value)}
+          />
+          <span>まで</span>
+        </div>
+        {startValue !== "" && endsOn !== "" && startValue > endsOn && (
+          <p className="mt-2 text-xs text-red-700">おわりの日は、はじまりの日より後にしてください。</p>
+        )}
+        <button
+          type="button"
+          disabled={busy || !canCreate}
+          onClick={create}
+          className="mt-3 w-full rounded-lg bg-accent py-2 text-sm font-bold text-white disabled:opacity-40"
+        >
+          メニューをつくる
+        </button>
+      </div>
+
+      {query.isError && (
+        <button
+          type="button"
+          onClick={() => void withPin((pin) => api.seasonalMenus(pin)).then(() => query.refetch())}
+          className="mt-3 w-full rounded-xl bg-paper-deep py-3 text-sm"
+        >
+          特別メニューを読み込む
+        </button>
+      )}
+      {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
+    </Section>
+  );
+}
+
+type SeasonalRun = (action: (pin?: string) => Promise<SeasonalMenu>, removed?: boolean) => Promise<boolean>;
+
+function SeasonalMenuCard({
+  menu,
+  busy,
+  run,
+}: {
+  menu: SeasonalMenu;
+  busy: boolean;
+  run: SeasonalRun;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(menu.title);
+  const [startsOn, setStartsOn] = useState(menu.startsOn);
+  const [endsOn, setEndsOn] = useState(menu.endsOn);
+  const [newName, setNewName] = useState("");
+  const [newEmoji, setNewEmoji] = useState("✨");
+  const [newPoints, setNewPoints] = useState(1);
+
+  const canSave = title.trim() !== "" && startsOn !== "" && endsOn !== "" && startsOn <= endsOn;
+
+  async function addItem() {
+    const name = newName.trim();
+    if (!name) return;
+    const ok = await run((pin) =>
+      api.addSeasonalItem(
+        menu.id,
+        { name, emoji: newEmoji.trim() || undefined, points: newPoints },
+        pin,
+      ),
+    );
+    if (ok) {
+      setNewName("");
+      setNewEmoji("✨");
+      setNewPoints(1);
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-line p-3">
+      {editing ? (
+        <div>
+          <input
+            className="input"
+            aria-label="メニューの名前"
+            value={title}
+            maxLength={30}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+            <input
+              type="date"
+              className="input w-auto flex-1"
+              aria-label={`${menu.title} のはじまりの日`}
+              value={startsOn}
+              onChange={(event) => setStartsOn(event.target.value)}
+            />
+            <span>から</span>
+            <input
+              type="date"
+              className="input w-auto flex-1"
+              aria-label={`${menu.title} のおわりの日`}
+              value={endsOn}
+              min={startsOn || undefined}
+              onChange={(event) => setEndsOn(event.target.value)}
+            />
+            <span>まで</span>
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTitle(menu.title);
+                setStartsOn(menu.startsOn);
+                setEndsOn(menu.endsOn);
+                setEditing(false);
+              }}
+              className="flex-1 rounded-lg bg-paper-deep py-2 text-sm"
+            >
+              やめる
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                const confirmed = confirm(
+                  `「${menu.title}」をしまいますか?\n\n` +
+                    "子どもの台帳から消えます。これまでに貼ったシールと記録は残ります。",
+                );
+                if (!confirmed) return;
+                await run((pin) => api.updateSeasonalMenu(menu.id, { archived: true }, pin), true);
+              }}
+              className="rounded-lg bg-paper-deep px-3 py-2 text-sm disabled:opacity-40"
+            >
+              しまう
+            </button>
+            <button
+              type="button"
+              disabled={busy || !canSave}
+              onClick={async () => {
+                const ok = await run((pin) =>
+                  api.updateSeasonalMenu(menu.id, { title: title.trim(), startsOn, endsOn }, pin),
+                );
+                if (ok) setEditing(false);
+              }}
+              className="flex-1 rounded-lg bg-accent py-2 text-sm font-bold text-white disabled:opacity-40"
+            >
+              ほぞん
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-ink-soft">
+            おわったメニューも、期間を変えればまた使えます。
+          </p>
+        </div>
+      ) : (
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-bold">{menu.title}</p>
+            <p className="mt-0.5 text-xs text-ink-soft">
+              {formatDayKey(menu.startsOn)} から {formatDayKey(menu.endsOn)} まで
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${
+              menu.status === "active" ? "bg-gold font-bold text-white" : "bg-paper-deep text-ink-soft"
+            }`}
+          >
+            {SEASONAL_STATUS_LABEL[menu.status]}
+          </span>
+          <button
+            type="button"
+            aria-label={`${menu.title} を変える`}
+            onClick={() => setEditing(true)}
+            className="shrink-0 rounded-lg border border-line px-2 py-1 text-xs text-ink-soft"
+          >
+            変える
+          </button>
+        </div>
+      )}
+
+      <ul className="mt-3 space-y-1">
+        {menu.items.map((item) => (
+          <li key={item.id}>
+            <SeasonalItemRow item={item} busy={busy} run={run} />
+          </li>
+        ))}
+      </ul>
+      {menu.items.length === 0 && (
+        <p className="text-xs text-ink-soft">
+          まだ空です。お手伝いを足すと、期間中の台帳に出ます。
+        </p>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input
+          className="input w-14 text-center"
+          aria-label={`${menu.title} に足すお手伝いの絵文字`}
+          value={newEmoji}
+          maxLength={8}
+          onChange={(event) => setNewEmoji(event.target.value)}
+        />
+        <input
+          className="input min-w-0 flex-1"
+          aria-label={`${menu.title} に足すお手伝いの名前`}
+          placeholder="足すお手伝い(れい: まどふき)"
+          value={newName}
+          maxLength={40}
+          onChange={(event) => setNewName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void addItem();
+          }}
+        />
+        <PointsStepper
+          label={`${menu.title} に足すお手伝いの枚数`}
+          value={newPoints}
+          disabled={busy}
+          onChange={setNewPoints}
+        />
+        <button
+          type="button"
+          aria-label={`${menu.title} にお手伝いを追加`}
+          disabled={busy || newName.trim() === ""}
+          onClick={addItem}
+          className="rounded-lg bg-accent px-3 py-2 text-xs font-bold text-white disabled:opacity-40"
+        >
+          追加
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SeasonalItemRow({
+  item,
+  busy,
+  run,
+}: {
+  item: SeasonalItem;
+  busy: boolean;
+  run: SeasonalRun;
+}) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg bg-paper-deep px-2 py-1.5">
+      <span className="text-lg">{item.emoji ?? "✨"}</span>
+      <span className="min-w-0 flex-1 truncate text-sm">{item.name}</span>
+      {/* 話し合いながら変える所。押すたびにその場で保存する */}
+      <PointsStepper
+        label={`${item.name} の枚数`}
+        value={item.points}
+        disabled={busy}
+        onChange={(points) => void run((pin) => api.updateSeasonalItem(item.id, { points }, pin))}
+      />
+      <button
+        type="button"
+        aria-label={`${item.name} をはずす`}
+        disabled={busy}
+        onClick={() => void run((pin) => api.updateSeasonalItem(item.id, { archived: true }, pin))}
+        className="rounded-lg bg-card px-2 py-1 text-xs text-ink-soft disabled:opacity-40"
+      >
+        はずす
+      </button>
+    </div>
+  );
+}
+
+/** 枚数の − ＋。1〜50 まい */
+function PointsStepper({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  disabled: boolean;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1" role="group" aria-label={label}>
+      <button
+        type="button"
+        aria-label={`${label}をへらす`}
+        disabled={disabled || value <= 1}
+        onClick={() => onChange(value - 1)}
+        className="h-8 w-8 rounded-lg bg-card font-bold disabled:opacity-30"
+      >
+        −
+      </button>
+      <span className="w-12 text-center text-sm font-bold">{value}まい</span>
+      <button
+        type="button"
+        aria-label={`${label}をふやす`}
+        disabled={disabled || value >= 50}
+        onClick={() => onChange(value + 1)}
+        className="h-8 w-8 rounded-lg bg-card font-bold disabled:opacity-30"
+      >
+        ＋
+      </button>
     </div>
   );
 }

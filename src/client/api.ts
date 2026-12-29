@@ -13,6 +13,7 @@ import type {
   Member,
   RedeemRequest,
   Redemption,
+  SeasonalMenu,
   Sheet,
   UiInsights,
 } from "../shared/types";
@@ -173,6 +174,37 @@ export const api = {
     request<Chore[]>("chore-reorder", "/chores/order", {
       method: "PUT",
       body: JSON.stringify({ choreIds }),
+      pin,
+    }),
+
+  /** 特別メニュー(親のみ)。おわったものも含めて全部返る */
+  seasonalMenus: (pin?: string) =>
+    request<{ today: string; menus: SeasonalMenu[] }>("seasonal-menus", "/seasonal-menus", { pin }),
+  createSeasonalMenu: (body: { title: string; startsOn: string; endsOn: string }, pin?: string) =>
+    post<SeasonalMenu>("seasonal-menu-add", "/seasonal-menus", body, pin),
+  updateSeasonalMenu: (
+    menuId: string,
+    patch: { title?: string; startsOn?: string; endsOn?: string; archived?: boolean },
+    pin?: string,
+  ) =>
+    request<SeasonalMenu>("seasonal-menu-update", `/seasonal-menus/${menuId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+      pin,
+    }),
+  addSeasonalItem: (
+    menuId: string,
+    body: { name: string; emoji?: string; points: number },
+    pin?: string,
+  ) => post<SeasonalMenu>("seasonal-item-add", `/seasonal-menus/${menuId}/items`, body, pin),
+  updateSeasonalItem: (
+    itemId: string,
+    patch: { name?: string; emoji?: string; points?: number; archived?: boolean },
+    pin?: string,
+  ) =>
+    request<SeasonalMenu>("seasonal-item-update", `/seasonal-items/${itemId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
       pin,
     }),
 
